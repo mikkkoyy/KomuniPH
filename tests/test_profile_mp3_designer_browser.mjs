@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import crypto from 'node:crypto';
+import puppeteer from 'puppeteer';
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const TMP = mkdtempSync(join(tmpdir(), 'komuniph-mp3-browser-'));
+const PORT = 20000 + (process.pid % 1000);
+const BASE = `http://127.0.0.1:${PORT}`;
+const DB = join(TMP, 'browser.db');
+const AUDIO_DIR = join(TMP, 'audio');
+const BACKGROUND_DIR = join(TMP, 'backgrounds');
+
+process.env.DATABASE_PATH = DB;
+process.env.UPLOAD_CREATOR_AUDIO_DIR = AUDIO_DIR;
+process.env.UPLOAD_BACKGROUND_DIR = BACKGROUND_DIR;
+const mod = rel => pathToFileURL(resolve(rel)).href;
+const db = await import(mod('server/database.js'));
+await db.initDatabase();
+const bcrypt = await import('bcrypt');
+const ts = new Date().toISOString();
+const adminId = crypto.randomUUID();
+const hash = await bcrypt.hash('admin', 10);
+db.execute("INSERT INTO users (id,email,username,password_hash,role,account_status,created_at,updated_at) VALUES (?,?,?,?, 'admin','active',?,?)", [adminId,'browser-admin@local.test','browseradmin',hash,ts,ts]);
+const profileId = crypto.randomUUID();
+db.execute('INSERT INTO profiles (id,user_id,display_name,created_at,updated_at) VALUES (?,?,?,?,?)', [profileId,adminId,'Browser Admin',ts,ts]);
+db.closeDatabase();
+
+const server = spawn(process.execPath, ['server/index.js'], { cwd: resolve('.'), env: { ...process.env, DATABASE_PATH: DB, PORT:String(PORT), HOST:'127.0.0.1', SECRET_KEY:'browser-test-secret-key-at-least-32', CORS_ORIGINS:BASE, UPLOAD_CREATOR_AUDIO_DIR:AUDIO_DIR, UPLOAD_BACKGROUND_DIR:BACKGROUND_DIR }, stdio:['ignore','pipe','pipe'] });
+let stderr=''; server.stderr.on('data',d=>stderr+=d);
+let serverExited=false;
+server.once('exit',(code,signal)=>{ serverExited=true; console.log(`BROWSER SERVER EXIT: code=${code===null?'null':code} signal=${signal===null?'null':signal}`); });
+
+async function waitFor(url, timeout=30000) {
+  const start=Date.now();
+  while(Date.now()-start<timeout){ try{ const r=await fetch(url); if(r.status<500)return; }catch{} await wait(250); }
+  throw new Error('Server not ready');
+}
+
+let browser;
+try {
+  await waitFor(`${BASE}/api/health`);
+  const loginApi=await fetch(`${BASE}/api/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:'browseradmin',password:'admin'})});
+  const loginData=await loginApi.json(); assert.equal(loginApi.ok,true,JSON.stringify(loginData));
+  const token=loginData.access_token;
+  const mp3=Buffer.from([0x49,0x44,0x33,0x04,0,0,0,0,0,0]);
+  const form=new FormData(); form.append('audio',new Blob([mp3],{type:'audio/mpeg'}),'browser-track.mp3');
+  const up=await fetch(`${BASE}/api/profile/mp3`,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:form});
+  assert.equal(up.status,201,'track setup failed: '+await up.text());
+
+  browser=await puppeteer.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+  const page=await browser.newPage({}); await page.setViewport({width:1440,height:900});
+  const browserErrors=[]; const failedRequests=[];
+  page.on('pageerror',e=>browserErrors.push(e?.stack||String(e)));
+  page.on('console',m=>{if(m.type()==='error')browserErrors.push(m.text())});
+  page.on('requestfailed',r=>failedRequests.push(`${r.url()} ${r.failure()?.errorText||''}`));
+
+  await page.goto(`${BASE}/#/login`,{waitUntil:'domcontentloaded'});
+  await page.waitForSelector('#login-identifier',{timeout:15000});
+  await page.type('#login-identifier','browseradmin'); await page.type('#login-password','admin');
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}).catch(()=>{}),page.click('#login-submit')]);
+  await wait(800);
+  await page.goto(`${BASE}/#/creator-studio/mp3-player`,{waitUntil:'domcontentloaded'});
+  await page.waitForSelector('#mp3-designer',{timeout:15000});
+  await page.waitForSelector('#mp3d-player',{timeout:15000});
+
+  await page.select('#mp3d-add-type','subtitle'); await page.click('#mp3d-add-btn');
+  await page.waitForSelector('.mp3d-el-subtitle');
+  await page.click('.mp3d-el-subtitle');
+  await page.waitForSelector('#mp3d-p-text'); await page.click('#mp3d-p-text',{clickCount:3}); await page.type('#mp3d-p-text','Browser Subtitle');
+  await page.click('#mp3d-p-fontWeight'); await page.select('#mp3d-p-fontWeight','700');
+
+  await page.select('#mp3d-add-type','image'); await page.click('#mp3d-add-btn');
+  await page.waitForSelector('.mp3d-el-image'); await page.click('.mp3d-el-image');
+  await page.waitForSelector('#mp3d-p-fit'); await page.select('#mp3d-p-fit','cover'); await page.select('#mp3d-p-shape','circle');
+  await page.click('#mp3d-p-borderRadius'); await page.type('#mp3d-p-borderRadius','12');
+
+  await page.click('.mp3d-el-subtitle');
+  await wait(100);
+  await page.evaluate(() => {
+    const node = [...document.querySelectorAll('.mp3d-layer-item')].find(li => li.textContent.includes('Subtitle'));
+    node?.querySelector('[data-action="select"]')?.click();
+  });
+  await wait(100);
+  await page.click('#mp3d-dup-btn'); await wait(150);
+  assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),2,'subtitle duplicate failed');
+  await page.click('#mp3d-vis-btn'); await page.click('#mp3d-vis-btn');
+  await page.click('#mp3d-del-btn'); assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),1,'subtitle delete failed');
+
+  await page.click('#mp3d-back-btn'); await page.click('#mp3d-fwd-btn');
+  await page.click('#mp3d-undo'); await page.click('#mp3d-redo');
+
+  await page.click('#mp3d-save-draft'); await page.waitForFunction(()=>document.querySelector('#mp3d-status')?.textContent.includes('saved'),{timeout:15000});
+  await page.reload({waitUntil:'domcontentloaded'}); await page.waitForSelector('#mp3d-player',{timeout:15000});
+  assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),1,'draft subtitle did not restore');
+  assert.equal(await page.$$eval('.mp3d-el-image',n=>n.length),1,'draft artwork did not restore');
+
+  await page.click('#mp3d-publish'); await page.waitForFunction(()=>document.querySelector('#mp3d-status')?.textContent.includes('Published'),{timeout:15000});
+  await page.screenshot({path:resolve(TMP,'mp3-designer-published.png'),fullPage:true});
+
+  const visitorContext=await browser.createBrowserContext();
+  const visitor=await visitorContext.newPage(); const visitorErrors=[];
+  visitor.on('pageerror',e=>visitorErrors.push(String(e))); visitor.on('console',m=>{if(m.type()==='error')visitorErrors.push(m.text())});
+  await visitor.goto(`${BASE}/#/profile/browseradmin`,{waitUntil:'domcontentloaded'}); await wait(3000);
+  const visitorSnapshot=await visitor.evaluate(()=>({
+    url: location.href,
+    title: document.title,
+    body: (document.body?.innerText||'').slice(0,1000),
+    html: (document.querySelector('#app')?.innerHTML||'').slice(0,2000)
+  }));
+  await visitor.screenshot({path:resolve(TMP,'mp3-public-debug.png'),fullPage:true});
+  console.log('VISITOR SNAPSHOT:',JSON.stringify(visitorSnapshot));
+  await visitor.waitForSelector('.mp3-public-player',{timeout:15000});
+  assert.equal(await visitor.$$eval('.mp3-pub-el',n=>n.length)>0,true,'published public elements missing');
+  assert.equal(await visitor.$eval('[data-mp3-role="playBtn"]',b=>getComputedStyle(b).cursor),'pointer','play control unavailable');
+  await visitor.click('[data-mp3-role="playBtn"]'); await visitor.screenshot({path:resolve(TMP,'mp3-public-published.png'),fullPage:true});
+
+  assert.deepEqual(browserErrors,[],`browser console/page errors: ${browserErrors.join(' | ')}`);
+  assert.deepEqual(visitorErrors,[],`visitor console/page errors: ${visitorErrors.join(' | ')}`);
+  console.log(`BROWSER SCREENSHOTS: ${join(TMP,'mp3-designer-published.png')} | ${join(TMP,'mp3-public-published.png')}`);
+  console.log(`BROWSER FAILED REQUESTS: ${failedRequests.length}`);
+  console.log('MP3 BROWSER INTERACTION: PASS');
+} catch(err) {
+  console.error('MP3 BROWSER INTERACTION: FAIL'); console.error(err?.stack||String(err)); if(stderr)console.error(stderr.slice(-2000)); process.exitCode=1;
+} finally {
+  if(browser) await browser.close().catch(()=>{});
+  if(!serverExited){ try{server.kill('SIGINT')}catch{} }
+  const exit=await new Promise(resolveExit=>{if(server.exitCode!==null||server.signalCode!==null)return resolveExit({code:server.exitCode,signal:server.signalCode});server.once('exit',(code,signal)=>resolveExit({code,signal}))});
+  console.log(`BROWSER SERVER EXIT: code=${exit.code===null?'null':exit.code} signal=${exit.signal===null?'null':exit.signal}`);
+  server.stdout?.destroy();server.stderr?.destroy();
+  try{rmSync(TMP,{recursive:true,force:true})}catch(e){console.error('BROWSER TEMP CLEANUP: FAIL',e?.stack||String(e))}
+}

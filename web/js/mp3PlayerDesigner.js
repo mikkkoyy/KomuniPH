@@ -314,7 +314,7 @@ function startDrag(e, elementId, mode, handle = null) {
   selectElement(elementId);
 }
 function onPointerMove(e) {
-  if (!interaction || !state) return;
+  if (!interaction || !state || !state.draft) return;
   const el = state.draft.elements.find(x => x.id === interaction.elementId);
   if (!el) return;
   const pt = pointerToDesign(e.clientX, e.clientY);
@@ -356,7 +356,7 @@ function onPointerMove(e) {
   renderInspector(false);
 }
 function onPointerUp() {
-  if (!interaction || !state) return;
+  if (!interaction || !state || !state.draft) return;
   if (interaction.moved) {
     syncLegacyArtworkFromElements();
     pushHistorySnapshot();
@@ -837,6 +837,7 @@ export async function initMp3PlayerDesignerPage() {
   renderToolbar();
   try {
     const data = await profileMp3Api.getPlayerDesign();
+    if (!state) return;
     const design = data && data.design;
     if (design) {
       if (design.draft) state.draft = normalizeConfig(design.draft);
@@ -876,6 +877,12 @@ export async function initMp3PlayerDesignerPage() {
 export function destroyMp3PlayerDesignerPage() {
   state = null;
   interaction = null;
+  if (listenersAttached) {
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', onPointerUp);
+    window.removeEventListener('pointercancel', onPointerUp);
+    listenersAttached = false;
+  }
 }
 
 // Exported for tests and parity consumers

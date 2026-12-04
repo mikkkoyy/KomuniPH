@@ -1236,9 +1236,8 @@ async function processBackgroundUpload(fileInfo, user) {
   }
 
   const detectedFormat = String(metadata.format || '').toLowerCase();
-  const validFormats = ['jpeg', 'jpg', 'png', 'webp'];
-  if (!validFormats.includes(detectedFormat)) {
-    const err = new Error('Failed to process background image. Please upload a valid JPEG, PNG, or WebP image.');
+  if (!['jpeg', 'jpg', 'png', 'webp'].includes(detectedFormat)) {
+    const err = new Error('Please upload a valid JPEG, PNG, or WebP image.');
     err.status = 422;
     throw err;
   }
@@ -1254,7 +1253,7 @@ async function processBackgroundUpload(fileInfo, user) {
       })
       .webp({ quality: config.upload.webpQuality })
       .toBuffer();
-  } catch (resizeErr) {
+  } catch {
     const err = new Error('Failed to process background image. Please upload a valid image.');
     err.status = 422;
     throw err;
@@ -1410,69 +1409,118 @@ const MP3D_REQUIRED_TYPES = new Set(['title', 'controls', 'progress']);
 const MP3D_MAX_ELEMENTS = 40;
 
 function isFiniteNum(v) { return typeof v === 'number' && Number.isFinite(v); }
-function isSafeStyleString(v, max = 200) {
+function isIntInRange(v, min, max) { return isFiniteNum(v) && Number.isInteger(v) && v >= min && v <= max; }
+function isNumInRange(v, min, max) { return isFiniteNum(v) && v >= min && v <= max; }
+function isHexColor(v) { return typeof v === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v); }
+function isRgbaColor(v) {
   if (typeof v !== 'string') return false;
-  if (v.length > max) return false;
-  if (/[<>;"'\\]/.test(v)) return false;
-  if (/url\s*\(/i.test(v)) return false;
-  if (/expression\s*\(/i.test(v)) return false;
-  return true;
+  const m = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(?:0(?:\.\d+)?|1(?:\.0+)?)\s*)?\)$/.exec(v);
+  return !!m && [m[1], m[2], m[3]].every(n => Number(n) <= 255);
 }
+function isApprovedColor(v) { return v === 'transparent' || isHexColor(v) || isRgbaColor(v); }
+function isSafeGradient(v) {
+  if (typeof v !== 'string' || v.length > 180) return false;
+  if (!/^linear-gradient\(\s*-?\d{1,3}deg\s*,.+\)$/.test(v)) return false;
+  if (/url|expression|var|[;{}<>"'\\]/i.test(v)) return false;
+  return (v.match(/#[0-9a-f]{3,8}|rgba?\([^)]*\)/gi) || []).length >= 2;
+}
+function isApprovedStyleColor(v) { return isApprovedColor(v) || isSafeGradient(v); }
 function isSafeImageRef(v) {
   if (v === '' || v == null) return true;
-  if (typeof v !== 'string' || v.length > 500) return false;
-  if (/[<>"']/.test(v)) return false;
-  return /^\/uploads\/(backgrounds|profile|creator|creator-audio|gallery)\/[A-Za-z0-9._-]+$/.test(v)
-    || /^https?:\/\/[^\s<>"']+$/i.test(v)
-    || /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(v);
+  return typeof v === 'string' && v.length <= 500 && /^\/uploads\/(backgrounds|profile|creator|gallery)\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v);
 }
+function hasOnlyKeys(obj, allowed) {
+  return !!obj && typeof obj === 'object' && !Array.isArray(obj) && Object.keys(obj).every(k => allowed.has(k));
+}
+
+const MP3D_TOP_KEYS = new Set(['template','backgroundColor','textColor','accentColor','progressColor','borderRadius','backgroundOpacity','overlayOpacity','overlayColor','playerWidth','playerHeight','backgroundImage','backgroundFit','backgroundPosition','artwork','version','elements']);
+const MP3D_TEMPLATES = new Set(['modern-minimal','dark-theme','gradient-style','compact-bar','card-style','retro-style']);
+const MP3D_FITS = new Set(['cover','contain','fill']);
+const MP3D_POSITIONS = new Set(['center','top','bottom','left','right','left top','left bottom','right top','right bottom']);
+const MP3D_PROP_KEYS = {
+  title: new Set(['text','fontSize','fontWeight','color','align','opacity']), subtitle: new Set(['text','fontSize','fontWeight','color','align','opacity']),
+  image: new Set(['src','fit','borderRadius','opacity','shape','preserveAspect']), controls: new Set(['color','size','opacity']),
+  progress: new Set(['trackColor','progressColor','thickness','radius','opacity']), timeCurrent: new Set(['text','fontSize','fontWeight','color','align','opacity']),
+  timeDuration: new Set(['text','fontSize','fontWeight','color','align','opacity']), decorative: new Set(['fill','borderRadius','opacity','borderColor','borderWidth']),
+};
+
+function validatePlayerFields(config) {
+  if (!hasOnlyKeys(config, MP3D_TOP_KEYS)) return 'Design contains unknown properties';
+  if ('template' in config && (typeof config.template !== 'string' || (config.template && !MP3D_TEMPLATES.has(config.template)))) return 'Invalid player template';
+  for (const k of ['backgroundColor','textColor','accentColor','progressColor','overlayColor']) {
+    if (k in config && !isApprovedStyleColor(config[k])) return `Invalid ${k}`;
+  }
+  if ('borderRadius' in config && !isIntInRange(config.borderRadius, 0, 60)) return 'Invalid player border radius';
+  for (const k of ['backgroundOpacity','overlayOpacity']) if (k in config && !isNumInRange(config[k], 0, 1)) return `Invalid ${k}`;
+  if ('playerWidth' in config && !isIntInRange(config.playerWidth, 220, 520)) return 'Invalid player width';
+  if ('playerHeight' in config && !isIntInRange(config.playerHeight, 72, 320)) return 'Invalid player height';
+  if ('backgroundImage' in config && !isSafeImageRef(config.backgroundImage)) return 'Invalid background image';
+  if ('backgroundFit' in config && !MP3D_FITS.has(config.backgroundFit)) return 'Invalid background fit';
+  if ('backgroundPosition' in config && !MP3D_POSITIONS.has(config.backgroundPosition)) return 'Invalid background position';
+  if ('artwork' in config) {
+    const a = config.artwork;
+    if (!hasOnlyKeys(a, new Set(['visible','url','shape','size','radius']))) return 'Invalid legacy artwork';
+    if ('visible' in a && typeof a.visible !== 'boolean') return 'Invalid legacy artwork visibility';
+    if ('url' in a && !isSafeImageRef(a.url)) return 'Invalid legacy artwork source';
+    if ('shape' in a && !new Set(['rounded','circle']).has(a.shape)) return 'Invalid legacy artwork shape';
+    if ('size' in a && !isIntInRange(a.size, 24, 120)) return 'Invalid legacy artwork size';
+    if ('radius' in a && !isIntInRange(a.radius, 0, 500)) return 'Invalid legacy artwork radius';
+  }
+  return null;
+}
+
+function validateElementProps(type, props, id) {
+  if (!props || typeof props !== 'object' || Array.isArray(props) || !hasOnlyKeys(props, MP3D_PROP_KEYS[type])) return `Element ${id} has unknown or invalid props`;
+  if ('text' in props && (typeof props.text !== 'string' || props.text.length > ((type === 'timeCurrent' || type === 'timeDuration') ? 40 : 200) || /[<>]/.test(props.text))) return `Element ${id} has invalid text`;
+  if ('fontSize' in props && !isIntInRange(props.fontSize, 8, 72)) return `Element ${id} has invalid font size`;
+  if ('fontWeight' in props && !new Set(['400','500','600','700']).has(props.fontWeight)) return `Element ${id} has invalid font weight`;
+  if ('align' in props && !new Set(['left','center','right']).has(props.align)) return `Element ${id} has invalid alignment`;
+  if ('color' in props && !isApprovedStyleColor(props.color)) return `Element ${id} has invalid color`;
+  if ('opacity' in props && !isNumInRange(props.opacity, 0, 1)) return `Element ${id} has invalid opacity`;
+  if ('src' in props && !isSafeImageRef(props.src)) return `Element ${id} has invalid image source`;
+  if ('fit' in props && !MP3D_FITS.has(props.fit)) return `Element ${id} has invalid image fit`;
+  if ('shape' in props && !new Set(['rounded','circle']).has(props.shape)) return `Element ${id} has invalid artwork shape`;
+  if ('borderRadius' in props && !isIntInRange(props.borderRadius, 0, 500)) return `Element ${id} has invalid border radius`;
+  if ('preserveAspect' in props && typeof props.preserveAspect !== 'boolean') return `Element ${id} has invalid preserveAspect`;
+  if ('size' in props && !isIntInRange(props.size, 16, 80)) return `Element ${id} has invalid icon size`;
+  if ('trackColor' in props && !isApprovedStyleColor(props.trackColor)) return `Element ${id} has invalid track color`;
+  if ('progressColor' in props && !isApprovedStyleColor(props.progressColor)) return `Element ${id} has invalid progress color`;
+  if ('thickness' in props && !isIntInRange(props.thickness, 2, 40)) return `Element ${id} has invalid progress thickness`;
+  if ('radius' in props && !isIntInRange(props.radius, 0, 999)) return `Element ${id} has invalid progress radius`;
+  if ('fill' in props && !isApprovedStyleColor(props.fill)) return `Element ${id} has invalid shape fill`;
+  if ('borderColor' in props && !isApprovedStyleColor(props.borderColor)) return `Element ${id} has invalid border color`;
+  if ('borderWidth' in props && !isIntInRange(props.borderWidth, 0, 20)) return `Element ${id} has invalid border width`;
+  return null;
+}
+
 function validateMp3PlayerConfig(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) return 'Design config must be an object';
-  const hasElements = Object.prototype.hasOwnProperty.call(config, 'elements');
-  if (!hasElements) return null; // legacy v1 config allowed
-  if (!Array.isArray(config.elements)) return 'Design elements must be an array';
-  if (config.elements.length === 0) return 'Design must include at least one element';
+  if (!Object.prototype.hasOwnProperty.call(config, 'elements')) return validatePlayerFields(config);
+  if (!hasOnlyKeys(config, MP3D_TOP_KEYS)) return 'Design contains unknown properties';
+  if (config.version !== 2) return 'Unsupported MP3 design version';
+  const playerError = validatePlayerFields(config); if (playerError) return playerError;
+  if (!Array.isArray(config.elements) || config.elements.length < 1) return 'Design must include at least one element';
   if (config.elements.length > MP3D_MAX_ELEMENTS) return `Design cannot contain more than ${MP3D_MAX_ELEMENTS} elements`;
-  const ids = new Set();
-  const typeCounts = new Map();
+  const ids = new Set(), typeCounts = new Map();
   for (let i = 0; i < config.elements.length; i++) {
     const el = config.elements[i];
     if (!el || typeof el !== 'object' || Array.isArray(el)) return `Element ${i} is invalid`;
+    if (!hasOnlyKeys(el, new Set(['id','type','x','y','width','height','zIndex','visible','locked','props']))) return `Element ${el.id || i} has unknown properties`;
     if (typeof el.id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(el.id)) return `Element ${i} has invalid id`;
     if (ids.has(el.id)) return `Duplicate element id: ${el.id}`;
     ids.add(el.id);
     if (!MP3D_ALLOWED_TYPES.has(el.type)) return `Element ${i} has invalid type`;
     typeCounts.set(el.type, (typeCounts.get(el.type) || 0) + 1);
-    for (const key of ['x', 'y', 'width', 'height', 'zIndex']) {
-      if (!isFiniteNum(el[key])) return `Element ${el.id} has invalid ${key}`;
-    }
-    if (el.width < 8 || el.height < 4 || el.width > 2000 || el.height > 2000) return `Element ${el.id} has invalid dimensions`;
-    if (el.x < -1000 || el.y < -1000 || el.x > 10000 || el.y > 10000) return `Element ${el.id} has invalid position`;
-    if (el.zIndex < -1000 || el.zIndex > 10000) return `Element ${el.id} has invalid zIndex`;
-    if ('visible' in el && typeof el.visible !== 'boolean') return `Element ${el.id} has invalid visible flag`;
-    if ('locked' in el && typeof el.locked !== 'boolean') return `Element ${el.id} has invalid locked flag`;
-    const p = el.props;
-    if (p != null && (typeof p !== 'object' || Array.isArray(p))) return `Element ${el.id} has invalid props`;
-    if (el.type === 'image' && p && 'src' in p && !isSafeImageRef(p.src)) return `Element ${el.id} has invalid image source`;
-    if (p) {
-      for (const [k, v] of Object.entries(p)) {
-        if (k === 'text') { if (typeof v !== 'string' || v.length > 200) return `Element ${el.id} has invalid text`; if (/[<>]/.test(v)) return `Element ${el.id} has unsafe text`; continue; }
-        if (k === 'src') continue;
-        if (typeof v === 'string' && !isSafeStyleString(v, 500)) return `Element ${el.id} has unsafe property: ${k}`;
-        if (typeof v === 'number' && !Number.isFinite(v)) return `Element ${el.id} has invalid number: ${k}`;
-      }
-    }
+    if (!isIntInRange(el.x, 0, config.playerWidth) || !isIntInRange(el.y, 0, config.playerHeight)) return `Element ${el.id} has invalid position`;
+    if (!isIntInRange(el.width, 8, 2000) || !isIntInRange(el.height, 4, 2000)) return `Element ${el.id} has invalid dimensions`;
+    if (!isIntInRange(el.zIndex, 0, 10000)) return `Element ${el.id} has invalid zIndex`;
+    if (typeof el.visible !== 'boolean' || typeof el.locked !== 'boolean') return `Element ${el.id} has invalid visibility or lock state`;
+    if (el.x + el.width > config.playerWidth || el.y + el.height > config.playerHeight) return `Element ${el.id} extends outside the canvas`;
+    const propsError = validateElementProps(el.type, el.props, el.id); if (propsError) return propsError;
   }
-  for (const req of MP3D_REQUIRED_TYPES) {
-    if ((typeCounts.get(req) || 0) < 1) return `Design must include at least one ${req} element`;
-  }
-  // basic player-level checks
-  if ('playerWidth' in config && (!isFiniteNum(config.playerWidth) || config.playerWidth < 120 || config.playerWidth > 1000)) return 'Invalid player width';
-  if ('playerHeight' in config && (!isFiniteNum(config.playerHeight) || config.playerHeight < 40 || config.playerHeight > 1000)) return 'Invalid player height';
-  if ('backgroundImage' in config && !isSafeImageRef(config.backgroundImage || '')) return 'Invalid background image';
+  for (const req of MP3D_REQUIRED_TYPES) if (!typeCounts.has(req)) return `Design must include at least one ${req} element`;
   return null;
 }
-
 export function handleUploadProfileMp3(req, res, user) {
   const contentType = req.headers['content-type'] || '';
   if (!contentType.includes('multipart/form-data')) {

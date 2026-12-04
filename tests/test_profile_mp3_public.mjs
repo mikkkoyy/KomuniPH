@@ -47,7 +47,7 @@ const DB_PATH = join(TMP, 'test.db');
   const prof = database.queryOne('SELECT id FROM profiles WHERE user_id = ?', [adminId]);
   if (!prof) {
     database.execute(
-      "INSERT INTO profiles (id, user_id, display_name, theme_id, created_at, updated_at) VALUES (?, ?, ?, 'default', ?, ?)",
+      "INSERT INTO profiles (id, user_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
       [crypto.randomUUID(), adminId, 'Admin', ts, ts]
     );
   }
@@ -96,6 +96,30 @@ try {
   assert.equal(pubd.profile_mp3_url, ud.url);
   assert.equal(pubd.profile_mp3_title, 'admin-track');
 
+  const legacy = { playerWidth: 320, playerHeight: 118, backgroundColor: '#111111', artwork: { visible: false, url: '', shape: 'rounded', size: 56, radius: 12 } };
+  const legacySave = await fetch(`${BASE}/api/profile/mp3/player-design`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ config: legacy, publish: false }) });
+  assert.equal(legacySave.status, 200, 'valid legacy config rejected: ' + await legacySave.text());
+
+  const v2 = {
+    version: 2, template: 'dark-theme', backgroundColor: '#111111', textColor: '#ffffff', accentColor: '#22d3ee', progressColor: '#22d3ee',
+    borderRadius: 20, backgroundOpacity: 1, overlayOpacity: 0.45, overlayColor: '#000000', playerWidth: 320, playerHeight: 124,
+    backgroundImage: '', backgroundFit: 'cover', backgroundPosition: 'center', artwork: { visible: false, url: '', shape: 'rounded', size: 56, radius: 12 },
+    elements: [
+      { id: 'title_1', type: 'title', x: 12, y: 12, width: 180, height: 24, zIndex: 1, visible: true, locked: false, props: { text: 'Track', fontSize: 16, fontWeight: '600', color: '#ffffff', align: 'left', opacity: 1 } },
+      { id: 'controls_1', type: 'controls', x: 12, y: 52, width: 120, height: 26, zIndex: 2, visible: true, locked: false, props: { color: '#22d3ee', size: 24, opacity: 1 } },
+      { id: 'progress_1', type: 'progress', x: 12, y: 88, width: 180, height: 8, zIndex: 3, visible: true, locked: false, props: { trackColor: 'rgba(255,255,255,0.2)', progressColor: '#22d3ee', thickness: 6, radius: 999, opacity: 1 } }
+    ]
+  };
+  const v2Save = await fetch(`${BASE}/api/profile/mp3/player-design`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ config: v2, publish: false }) });
+  assert.equal(v2Save.status, 200, 'valid v2 config rejected: ' + await v2Save.text());
+
+  const unknownSave = await fetch(`${BASE}/api/profile/mp3/player-design`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ config: { ...v2, maliciousProperty: 'javascript:alert(1)' }, publish: false }) });
+  assert.equal(unknownSave.status, 422, 'unknown property accepted');
+
+  const unsafe = JSON.parse(JSON.stringify(v2)); unsafe.backgroundImage = 'https://example.com/background.png';
+  const unsafeSave = await fetch(`${BASE}/api/profile/mp3/player-design`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ config: unsafe, publish: false }) });
+  assert.equal(unsafeSave.status, 422, 'unsafe background source accepted');
+
   const del = await fetch(`${BASE}/api/profile/mp3`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
   assert.equal(del.status, 200, 'delete failed: ' + await del.text());
 
@@ -111,7 +135,23 @@ try {
   if (stderr) console.error('SERVER_STDERR_TAIL\n' + stderr.slice(-2000));
   process.exitCode = 1;
 } finally {
-  try { server.kill('SIGTERM'); } catch {}
-  await wait(1000);
-  try { rmSync(TMP, { recursive: true, force: true }); } catch {}
+  if (server.exitCode === null && server.signalCode === null) {
+    try { server.kill('SIGINT'); } catch {}
+  }
+
+  const exit = await new Promise((resolveExit) => {
+    if (server.exitCode !== null || server.signalCode !== null) {
+      resolveExit({ code: server.exitCode, signal: server.signalCode });
+      return;
+    }
+    server.once('exit', (code, signal) => resolveExit({ code, signal }));
+  });
+
+  console.log(`PROFILE MP3 SERVER EXIT: code=${exit.code === null ? 'null' : exit.code} signal=${exit.signal === null ? 'null' : exit.signal}`);
+  server.stdout?.destroy();
+  server.stderr?.destroy();
+  try { rmSync(TMP, { recursive: true, force: true }); } catch (cleanupErr) {
+    console.error('PROFILE MP3 TEMP CLEANUP: FAIL');
+    console.error(cleanupErr?.stack || String(cleanupErr));
+  }
 }

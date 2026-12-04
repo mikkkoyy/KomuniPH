@@ -1590,6 +1590,8 @@ function start() {
   // Graceful shutdown
   const shutdown = () => {
     console.log('\n[SERVER] Shutting down...');
+    if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
     server.close(() => {
       closeDatabase();
       console.log('[SERVER] Goodbye!');

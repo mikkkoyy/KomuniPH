@@ -2138,7 +2138,7 @@ function renderProfileMusicPlayer(profile) {
     `--mp3-accent:${escapeHtmlAttr(design.accentColor || '#42bbaa')};`,
     `--mp3-progress:${escapeHtmlAttr(design.progressColor || design.accentColor || '#42bbaa')};`,
     Number.isFinite(design.playerWidth) ? `width:${design.playerWidth}px;max-width:100%;` : '',
-    Number.isFinite(design.playerHeight) ? `min-height:${design.playerHeight}px;` : '',
+    Number.isFinite(design.playerHeight) ? `height:${design.playerHeight}px;` : '',
   ].join('');
 
   if (!profile || !profile.profile_mp3_url) {

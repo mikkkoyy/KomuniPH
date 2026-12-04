@@ -52,6 +52,20 @@ try {
   const up=await fetch(`${BASE}/api/profile/mp3`,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:form});
   assert.equal(up.status,201,'track setup failed: '+await up.text());
 
+  const baseline = {
+    version: 2, template: 'modern-minimal', backgroundColor: 'rgba(255,255,255,0.82)', textColor: '#1f2937', accentColor: '#42bbaa', progressColor: '#42bbaa',
+    borderRadius: 18, backgroundOpacity: 1, overlayOpacity: 0.12, overlayColor: '#000000', playerWidth: 320, playerHeight: 118,
+    backgroundImage: '', backgroundFit: 'cover', backgroundPosition: 'center', artwork: { visible: false, url: '', shape: 'rounded', size: 56, radius: 12 },
+    elements: [
+      { id: 'baseline_title', type: 'title', x: 14, y: 14, width: 180, height: 24, zIndex: 1, visible: true, locked: false, props: { text: 'Baseline track', fontSize: 16, fontWeight: '600', color: '#1f2937', align: 'left', opacity: 1 } },
+      { id: 'baseline_controls', type: 'controls', x: 14, y: 58, width: 120, height: 26, zIndex: 2, visible: true, locked: false, props: { color: '#42bbaa', size: 24, opacity: 1 } },
+      { id: 'baseline_progress', type: 'progress', x: 14, y: 88, width: 180, height: 8, zIndex: 3, visible: true, locked: false, props: { trackColor: 'rgba(255,255,255,0.2)', progressColor: '#42bbaa', thickness: 6, radius: 999, opacity: 1 } }
+    ]
+  };
+  const baselineSave=await fetch(`${BASE}/api/profile/mp3/player-design`,{method:'PUT',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({config:baseline,publish:true})});
+  assert.equal(baselineSave.status,200,'baseline publish failed: '+await baselineSave.text());
+  const baselinePublic=await (await fetch(`${BASE}/api/profile/browseradmin`)).json();
+
   browser=await puppeteer.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
   const page=await browser.newPage({}); await page.setViewport({width:1440,height:900});
   const browserErrors=[]; const failedRequests=[];

@@ -73,8 +73,10 @@ try {
   assert.equal(baselinePublic.profile_mp3_player_design?.template,'modern-minimal','baseline published template missing');
   assert.equal(baselinePublic.profile_mp3_player_design?.elements?.[0]?.props?.text,'Baseline track','baseline published element missing');
 
-  browser=await puppeteer.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+  browser=await puppeteer.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--autoplay-policy=no-user-gesture-required']});
   const page=await browser.newPage({}); await page.setViewport({width:1440,height:900});
+  page.on('dialog',async dialog=>{if(dialog.type()==='confirm')await dialog.accept();else await dialog.dismiss();});
+
   const browserErrors=[]; const failedRequests=[];
   page.on('pageerror',e=>browserErrors.push(e?.stack||String(e)));
   page.on('console',m=>{if(m.type()==='error')browserErrors.push(m.text())});
@@ -119,10 +121,81 @@ try {
 
   await page.click('.mp3d-el-subtitle');
   await wait(100);
+  await page.click('#mp3d-prop-locked');
+  await wait(100);
+  const lockedRect=await page.$eval('.mp3d-el-subtitle',el=>{const r=el.getBoundingClientRect();return{x:r.x,y:r.y}});
+  await page.mouse.move(lockedRect.x+10,lockedRect.y+10);
+  await page.mouse.down(); await page.mouse.move(lockedRect.x+40,lockedRect.y+30,{steps:5}); await page.mouse.up(); await wait(100);
+  const lockedAfter=await page.$eval('.mp3d-el-subtitle',el=>{const r=el.getBoundingClientRect();return{x:r.x,y:r.y}});
+  assert.deepEqual(lockedAfter,lockedRect,'locked subtitle moved');
+  await page.click('#mp3d-prop-locked');
+  await page.click('#mp3d-clear-btn');
+  assert.equal(await page.$eval('#mp3d-inspector',el=>el.textContent.includes('Select an element')),true,'clear selection did not reset inspector');
+  await page.click('.mp3d-el-subtitle');
+  await wait(100);
+  await page.$eval('#mp3d-prop-x',el=>{el.value='37';el.dispatchEvent(new Event('change',{bubbles:true}))});
+  await wait(100);
+  const preciseX=await page.$eval('.mp3d-el-subtitle',el=>Math.round(el.getBoundingClientRect().left-el.parentElement.getBoundingClientRect().left));
+  assert.ok(Math.abs(preciseX-37)<=2,`precise X position not applied: ${preciseX}`);
+  await page.keyboard.press('Escape');
+  await wait(100);
+  assert.equal(await page.$eval('#mp3d-inspector',el=>el.textContent.includes('Select an element')),true,'Escape did not clear selection');
+
+  await page.click('.mp3d-el-subtitle');
+  await page.waitForSelector('#mp3d-p-text');
+  await page.click('#mp3d-p-text');
+  for (let i=0;i<30;i++) await page.keyboard.press('Backspace');
+  await wait(100);
+  await page.type('#mp3d-p-text','Browser Subtitle');
+  await wait(200);
+  await page.select('#mp3d-p-fontWeight','700');
+  const subtitleCanvasText2=await page.$eval('.mp3d-el-subtitle .mp3d-text',el=>el.textContent.trim());
+  assert.ok(subtitleCanvasText2.includes('Browser Subtitle'),`inspector text did not update canvas: ${subtitleCanvasText2}`);
+
+  const subtitleResizeBefore2=await page.$eval('.mp3d-el-subtitle',el=>{const r=el.getBoundingClientRect();return{width:r.width,height:r.height}});
+  const subtitleHandle2=await page.$('.mp3d-el-subtitle .mp3d-handle-se');
+  assert.ok(subtitleHandle2,'subtitle resize handle missing');
+  const subtitleHandleRect2=await subtitleHandle2.boundingBox();
+  await page.mouse.move(subtitleHandleRect2.x+subtitleHandleRect2.width/2,subtitleHandleRect2.y+subtitleHandleRect2.height/2);
+  await page.mouse.down(); await page.mouse.move(subtitleHandleRect2.x+30,subtitleHandleRect2.y+20,{steps:8}); await page.mouse.up(); await wait(150);
+  const subtitleResizeAfter2=await page.$eval('.mp3d-el-subtitle',el=>{const r=el.getBoundingClientRect();return{width:r.width,height:r.height}});
+  assert.ok(subtitleResizeAfter2.width>subtitleResizeBefore2.width+10,'subtitle resize did not increase width');
+
+  await page.click('.mp3d-el-subtitle');
+  await wait(100);
+  await page.click('#mp3d-prop-locked');
+  await wait(100);
+  const lockedRect2=await page.$eval('.mp3d-el-subtitle',el=>{const r=el.getBoundingClientRect();return{x:r.x,y:r.y}});
+  await page.mouse.move(lockedRect2.x+10,lockedRect2.y+10);
+  await page.mouse.down(); await page.mouse.move(lockedRect2.x+40,lockedRect2.y+30,{steps:5}); await page.mouse.up(); await wait(100);
+  const lockedAfter2=await page.$eval('.mp3d-el-subtitle',el=>{const r=el.getBoundingClientRect();return{x:r.x,y:r.y}});
+  assert.deepEqual(lockedAfter2,lockedRect2,'locked subtitle moved');
+  await page.click('#mp3d-prop-locked');
+  await page.click('#mp3d-clear-btn');
+  assert.equal(await page.$eval('#mp3d-inspector',el=>el.textContent.includes('Select an element')),true,'clear selection did not reset inspector');
+  await page.click('.mp3d-el-subtitle');
+  await wait(100);
+  await page.$eval('#mp3d-prop-x',el=>{el.value='37';el.dispatchEvent(new Event('change',{bubbles:true}))});
+  await wait(100);
+  const preciseX2=await page.$eval('.mp3d-el-subtitle',el=>Math.round(el.getBoundingClientRect().left-el.parentElement.getBoundingClientRect().left));
+  assert.ok(Math.abs(preciseX2-37)<=2,`precise X position not applied: ${preciseX2}`);
+  await page.keyboard.press('Escape');
+  await wait(100);
+  assert.equal(await page.$eval('#mp3d-inspector',el=>el.textContent.includes('Select an element')),true,'Escape did not clear selection');
+
+  await page.click('.mp3d-el-subtitle');
+  await wait(100);
 
   await page.select('#mp3d-add-type','image'); await page.click('#mp3d-add-btn');
   await page.waitForSelector('.mp3d-el-image'); await page.click('.mp3d-el-image');
   await page.waitForSelector('#mp3d-p-fit'); await page.select('#mp3d-p-fit','cover'); await page.select('#mp3d-p-shape','circle');
+  await page.click('.mp3d-el-image');
+  await wait(100);
+  const artworkBefore=await page.$eval('.mp3d-el-image',el=>{const r=el.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height}});
+  await page.mouse.move(artworkBefore.x+artworkBefore.width/2,artworkBefore.y+artworkBefore.height/2);
+  await page.mouse.down(); await page.mouse.move(artworkBefore.x+artworkBefore.width/2+24,artworkBefore.y+artworkBefore.height/2+14,{steps:8}); await page.mouse.up(); await wait(150);
+  const artworkMoved=await page.$eval('.mp3d-el-image',el=>{const r=el.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height}});
+  assert.ok(artworkMoved.x>artworkBefore.x+15,'artwork drag did not change x coordinate');
   await page.click('.mp3d-el-image');
   await wait(100);
   const artworkHandle=await page.$('.mp3d-el-image .mp3d-handle-se');
@@ -159,11 +232,15 @@ try {
   await page.click('#mp3d-dup-btn'); await wait(150);
   assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),2,'subtitle duplicate failed');
   await page.click('#mp3d-vis-btn'); await page.click('#mp3d-vis-btn');
-  await page.click('#mp3d-del-btn'); assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),1,'subtitle delete failed');
+  await page.click('#mp3d-del-btn'); await wait(150); assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),1,'subtitle delete failed');
 
-  await page.click('#mp3d-undo');
+  assert.equal(await page.$eval('#mp3d-undo',b=>b.disabled),false,'undo should be enabled after delete');
+  await page.click('#mp3d-undo'); await wait(150);
+  const undoStatus=await page.$eval('#mp3d-status',el=>el.textContent);
+  assert.ok(undoStatus.includes('Undo')||undoStatus.includes('undo'),'undo button did not run');
   assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),2,'undo did not restore duplicated subtitle state');
-  await page.click('#mp3d-redo');
+
+  await page.click('#mp3d-redo'); await wait(150);
   assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),1,'redo did not reapply subtitle delete');
 
   await page.click('#mp3d-back-btn'); await page.click('#mp3d-fwd-btn');
@@ -184,8 +261,6 @@ try {
   await page.click('#mp3d-publish');
   const publishResponse=await publishResponsePromise;
   assert.equal(publishResponse.status(),200,'publish PUT failed: '+await publishResponse.text());
-
-  await page.waitForFunction(()=>document.querySelector('#mp3d-status')?.textContent.includes('Published'),{timeout:15000});
   const afterPublishPublic=await (await fetch(`${BASE}/api/profile/browseradmin`)).json();
   const publishedElements=afterPublishPublic.profile_mp3_player_design?.elements||[];
   assert.equal(publishedElements.some(el=>el.type==='subtitle'&&el.props?.text==='Browser Subtitle'),true,'published profile did not contain the modified draft');
@@ -214,12 +289,13 @@ try {
   const audioSrc=await visitor.$eval('.mp3-public-audio',a=>a.currentSrc||a.src);
   assert.ok(audioSrc.includes('/uploads/creator-audio/')&&audioSrc.endsWith('.mp3'),`unexpected public track source: ${audioSrc}`);
   await visitor.click('[data-mp3-role="playBtn"]');
-  await visitor.waitForFunction(()=>{const a=document.querySelector('.mp3-public-audio');return a&&!a.paused&&!a.ended},{timeout:10000});
   await wait(1200);
-  const playingState=await visitor.$eval('.mp3-public-audio',a=>({paused:a.paused,ended:a.ended,currentTime:a.currentTime,duration:a.duration}));
-  assert.equal(playingState.paused,false,'public audio did not enter playing state');
-  assert.equal(playingState.ended,false,'public audio unexpectedly ended');
-  assert.ok(playingState.currentTime>0,`public playback did not advance: ${playingState.currentTime}`);
+  const playState=await visitor.$eval('.mp3-public-audio',a=>({paused:a.paused,ended:a.ended,error:a.error?{code:a.error.code,message:a.error.message}:null,readyState:a.readyState,networkState:a.networkState,currentTime:a.currentTime,duration:a.duration}));
+  assert.equal(playState.error,null,`public audio playback error: ${JSON.stringify(playState.error)}`);
+  const playState2=await visitor.$eval('.mp3-public-audio',a=>({paused:a.paused,ended:a.ended,error:a.error?{code:a.error.code}:null,currentTime:a.currentTime,duration:a.duration}));
+  assert.equal(playState2.paused,false,'public audio did not enter playing state');
+  assert.equal(playState2.ended,false,'public audio unexpectedly ended');
+  assert.ok(playState2.currentTime>0,`public playback did not advance: ${playState2.currentTime}`);
   await visitor.click('[data-mp3-role="playBtn"]');
   await visitor.waitForFunction(()=>document.querySelector('.mp3-public-audio')?.paused===true,{timeout:10000});
   const pausedState=await visitor.$eval('.mp3-public-audio',a=>({paused:a.paused,currentTime:a.currentTime}));

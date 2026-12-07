@@ -53,6 +53,7 @@ const DEFAULT_PLAYER = {
 let state = null;
 let interaction = null;
 let listenersAttached = false;
+let navigationGeneration = 0;
 
 function clone(v) { return JSON.parse(JSON.stringify(v)); }
 function uid(prefix = 'el') { return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`; }
@@ -251,12 +252,14 @@ function undo() {
   if (!state || state.historyIndex <= 0) return;
   state.historyIndex -= 1;
   state.draft = clone(state.history[state.historyIndex]);
+  setStatus('Undo completed.', false, 'success');
   renderAll();
 }
 function redo() {
   if (!state || state.historyIndex >= state.history.length - 1) return;
   state.historyIndex += 1;
   state.draft = clone(state.history[state.historyIndex]);
+  setStatus('Redo completed.', false, 'success');
   renderAll();
 }
 function updateUndoRedoButtons() {
@@ -265,9 +268,13 @@ function updateUndoRedoButtons() {
   if (u) u.disabled = !state || state.historyIndex <= 0;
   if (r) r.disabled = !state || state.historyIndex >= state.history.length - 1;
 }
-function setStatus(msg, isError = false) {
+function setStatus(msg, isError = false, stateName = '') {
   const el = document.getElementById('mp3d-status');
-  if (el) { el.textContent = msg; el.style.color = isError ? 'var(--mp3d-danger, #f87171)' : ''; }
+  if (el) {
+    el.textContent = msg;
+    el.dataset.state = stateName || (isError ? 'error' : '');
+    el.style.color = '';
+  }
 }
 function syncLegacyArtworkFromElements() {
   if (!state) return;
@@ -283,9 +290,19 @@ function syncLegacyArtworkFromElements() {
 function selectElement(id) {
   if (!state) return;
   state.selectedId = id || null;
+  if (id) {
+    const el = getElements().find(x => x.id === id);
+    setStatus(el?.locked ? `${elementTypeLabel(el.type)} selected and locked.` : `${elementTypeLabel(el?.type)} selected.`);
+  } else {
+    setStatus('Selection cleared.');
+  }
   renderCanvas();
   renderLayers();
   renderInspector();
+}
+
+function clearSelection() {
+  selectElement(null);
 }
 
 function getCanvasMetrics() {
@@ -305,7 +322,10 @@ function pointerToDesign(clientX, clientY) {
 function startDrag(e, elementId, mode, handle = null) {
   if (!state) return;
   const el = state.draft.elements.find(x => x.id === elementId);
-  if (!el || el.locked) return;
+  if (!el || el.locked) {
+    if (el?.locked) setStatus('Locked elements cannot be moved or resized.', true);
+    return;
+  }
   e.preventDefault();
   e.stopPropagation();
   const pt = pointerToDesign(e.clientX, e.clientY);
@@ -367,6 +387,11 @@ function onPointerUp() {
 }
 function attachGlobalListeners() {
   if (listenersAttached) return;
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') clearSelection();
+  };
+  window.mp3dKeyDownHandler = onKeyDown;
+  window.addEventListener('keydown', onKeyDown);
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', onPointerUp);
@@ -468,7 +493,7 @@ function renderLayers() {
     <li class="mp3d-layer-item ${el.id === state.selectedId ? 'is-selected' : ''}" data-layer-id="${escAttr(el.id)}">
       <button type="button" class="mp3d-layer-vis" data-action="toggle-vis" data-id="${escAttr(el.id)}" title="${el.visible ? 'Hide' : 'Show'}">${el.visible ? '👁' : '🚫'}</button>
       <button type="button" class="mp3d-layer-select" data-action="select" data-id="${escAttr(el.id)}">
-        <span class="mp3d-layer-type">${esc(elementTypeLabel(el.type))}</span>
+        <span class="mp3d-layer-type">${esc(elementTypeLabel(el.type))}${el.locked ? ' · Locked' : ''}</span>
         <span class="mp3d-layer-name">${esc(layerName(el))}</span>
       </button>
       <span class="mp3d-layer-z">z${el.zIndex}</span>
@@ -488,6 +513,7 @@ function renderLayers() {
 
 function moveLayer(direction) {
   const el = getSelected(); if (!el || !state) return;
+  if (el.locked) { setStatus('Unlock this element before changing its layer.', true); return; }
   const ordered = sortByZ(getElements());
   const idx = ordered.findIndex(x => x.id === el.id);
   if (direction === 'front') { el.zIndex = ordered[ordered.length - 1].zIndex + 1; }
@@ -533,6 +559,8 @@ function duplicateSelected() {
 }
 function deleteSelected() {
   const el = getSelected(); if (!state || !el) return;
+  if (el.locked) { setStatus('Unlock this element before deleting it.', true); return; }
+  if (!window.confirm(`Delete ${elementTypeLabel(el.type)}?`)) { setStatus('Delete cancelled.'); return; }
   if (REQUIRED_TYPES.has(el.type) && getElements().filter(e => e.type === el.type).length <= 1) {
     setStatus(`${elementTypeLabel(el.type)} is required and cannot be deleted.`, true);
     return;
@@ -649,7 +677,12 @@ function renderInspector(renderStructure = true) {
 }
 
 function bindInspector(el) {
-  const onNum = (id, fn) => { const n = document.getElementById(id); if (!n) return; n.addEventListener('change', () => { fn(Number(n.value)); pushHistorySnapshot(); renderAll(); }); };
+  const onNum = (id, fn) => { const n = document.getElementById(id); if (!n) return; n.addEventListener('change', () => {
+    if (el.locked) { setStatus('Unlock this element before changing position or size.', true); return; }
+    const value = Number(n.value);
+    if (!Number.isFinite(value)) { setStatus('Enter a valid number.', true); renderInspector(); return; }
+    fn(value); pushHistorySnapshot(); setStatus('Position or size updated.'); renderAll();
+  }); };
   onNum('mp3d-prop-x', v => { el.x = clamp(round(v), 0, Math.max(0, state.draft.playerWidth - el.width)); });
   onNum('mp3d-prop-y', v => { el.y = clamp(round(v), 0, Math.max(0, state.draft.playerHeight - el.height)); });
   onNum('mp3d-prop-w', v => { el.width = clamp(round(v), ELEMENT_TYPES[el.type].minW, state.draft.playerWidth - el.x); });
@@ -674,6 +707,10 @@ function bindInspector(el) {
       el.props[key] = transform(n.value);
       renderCanvas();
       renderLayers();
+    });
+    n.addEventListener('change', () => {
+      pushHistorySnapshot();
+      setStatus('Text property updated.');
     });
   };
 
@@ -780,6 +817,7 @@ function renderToolbar() {
     <button type="button" class="btn btn-secondary" id="mp3d-add-btn">Add</button>
     <button type="button" class="btn btn-secondary" id="mp3d-dup-btn">Duplicate</button>
     <button type="button" class="btn btn-secondary" id="mp3d-del-btn">Delete</button>
+    <button type="button" class="btn btn-secondary" id="mp3d-clear-btn">Clear selection</button>
     <button type="button" class="btn btn-secondary" id="mp3d-vis-btn">Show/Hide</button>
     <span class="mp3d-sep"></span>
     <button type="button" class="btn btn-secondary" id="mp3d-back-btn" title="Send backward">Backward</button>
@@ -789,6 +827,7 @@ function renderToolbar() {
   document.getElementById('mp3d-add-btn')?.addEventListener('click', () => addElement(document.getElementById('mp3d-add-type').value));
   document.getElementById('mp3d-dup-btn')?.addEventListener('click', duplicateSelected);
   document.getElementById('mp3d-del-btn')?.addEventListener('click', deleteSelected);
+  document.getElementById('mp3d-clear-btn')?.addEventListener('click', clearSelection);
   document.getElementById('mp3d-vis-btn')?.addEventListener('click', toggleSelectedVisibility);
   document.getElementById('mp3d-back-btn')?.addEventListener('click', () => moveLayer('backward'));
   document.getElementById('mp3d-fwd-btn')?.addEventListener('click', () => moveLayer('forward'));
@@ -839,6 +878,8 @@ export function renderMp3PlayerDesignerPage() {
 }
 
 export async function initMp3PlayerDesignerPage() {
+  navigationGeneration += 1;
+  const generation = navigationGeneration;
   state = { draft: normalizeConfig(DEFAULT_PLAYER), published: null, selectedId: null, history: [], historyIndex: -1 };
   pushHistorySnapshot();
   attachGlobalListeners();
@@ -862,39 +903,52 @@ export async function initMp3PlayerDesignerPage() {
   document.getElementById('mp3d-undo')?.addEventListener('click', undo);
   document.getElementById('mp3d-redo')?.addEventListener('click', redo);
   document.getElementById('mp3d-save-draft')?.addEventListener('click', async () => {
-    setStatus('Saving draft…');
+    const saveBtn = document.getElementById('mp3d-save-draft');
+    if (saveBtn?.disabled) return;
+    saveBtn.disabled = true;
+    setStatus('Saving draft…', false, 'loading');
     try {
       syncLegacyArtworkFromElements();
       await profileMp3Api.savePlayerDesign(state.draft, false);
-      setStatus('Draft saved.');
-    } catch (err) { setStatus(err.message || 'Could not save draft.', true); }
+      if (navigationGeneration === generation && state) setStatus('Draft saved.', false, 'success');
+    } catch (err) {
+      if (navigationGeneration === generation && state) setStatus(err.message || 'Could not save draft.', true);
+    } finally {
+      if (saveBtn?.isConnected) saveBtn.disabled = false;
+    }
   });
   document.getElementById('mp3d-publish')?.addEventListener('click', async () => {
-    setStatus('Publishing…');
+    const publishBtn = document.getElementById('mp3d-publish');
+    if (publishBtn?.disabled) return;
+    publishBtn.disabled = true;
+    setStatus('Publishing…', false, 'loading');
     try {
       syncLegacyArtworkFromElements();
       const res = await profileMp3Api.savePlayerDesign(state.draft, true);
-      state.published = res.design?.published ? normalizeConfig(res.design.published) : clone(state.draft);
-      setStatus('Published. Draft remains editable.');
-    } catch (err) { setStatus(err.message || 'Could not publish.', true); }
+      if (navigationGeneration === generation && state) {
+        state.published = res.design?.published ? normalizeConfig(res.design.published) : clone(state.draft);
+        setStatus('Published. Draft remains editable.', false, 'success');
+      }
+    } catch (err) {
+      if (navigationGeneration === generation && state) setStatus(err.message || 'Could not publish.', true);
+    } finally {
+      if (publishBtn?.isConnected) publishBtn.disabled = false;
+    }
   });
   renderAll();
   setStatus('Designer ready. Select or add elements to begin.');
 }
 
 export function destroyMp3PlayerDesignerPage() {
+  navigationGeneration += 1;
   state = null;
   interaction = null;
   if (listenersAttached) {
+    if (window.mp3dKeyDownHandler) window.removeEventListener('keydown', window.mp3dKeyDownHandler);
+    window.mp3dKeyDownHandler = null;
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
     window.removeEventListener('pointercancel', onPointerUp);
     listenersAttached = false;
   }
 }
-
-// Exported for tests and parity consumers
-export const __testables = {
-  DESIGN_VERSION, ELEMENT_TYPES, REQUIRED_TYPES, MAX_ELEMENTS,
-  normalizeConfig, defaultElements, makeElement, normalizeElement, reindexZ, clone,
-};

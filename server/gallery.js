@@ -18,12 +18,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 // Ensure gallery upload directory exists
-const galleryUploadDir = resolve(__dirname, '..', 'uploads/gallery');
+const galleryUploadDir = resolve(__dirname, '..', config.upload.galleryDir);
 if (!existsSync(galleryUploadDir)) {
   mkdirSync(galleryUploadDir, { recursive: true });
 }
 
-const galleryThumbnailDir = resolve(__dirname, '..', 'uploads/gallery/thumbnails');
+const galleryThumbnailDir = resolve(__dirname, '..', config.upload.galleryThumbnailDir);
 if (!existsSync(galleryThumbnailDir)) {
   mkdirSync(galleryThumbnailDir, { recursive: true });
 }

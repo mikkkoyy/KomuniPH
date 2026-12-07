@@ -57,6 +57,8 @@ const config = {
     allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
     profileDir: process.env.UPLOAD_PROFILE_DIR || './uploads/profile',
     backgroundDir: process.env.UPLOAD_BACKGROUND_DIR || './uploads/backgrounds',
+    galleryDir: process.env.UPLOAD_GALLERY_DIR || './uploads/gallery',
+    galleryThumbnailDir: process.env.UPLOAD_GALLERY_THUMBNAIL_DIR || './uploads/gallery/thumbnails',
     creatorDir: process.env.UPLOAD_CREATOR_DIR || './uploads/creator',
     // CREATOR-12: isolated storage for installed .kpeffect packages. Kept
     // separate from creatorDir so a background effect can never be written into

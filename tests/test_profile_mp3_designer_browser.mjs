@@ -49,8 +49,8 @@ try {
   const loginApi=await fetch(`${BASE}/api/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:'browseradmin',password:'admin'})});
   const loginData=await loginApi.json(); assert.equal(loginApi.ok,true,JSON.stringify(loginData));
   const token=loginData.access_token;
-  const fixtureCandidates=['uploads/creator-audio/f56af9979df9a80e7d677b9765f5c8f5.mp3','uploads/creator-audio/fc002619194f1f622be2774adc4da400.mp3'];
-  const fixturePath=fixtureCandidates.map(p=>resolve(p)).find(p=>{try{return readFileSync(p).length>1000000}catch{return false}});
+  const fixtureCandidates=[join(TMP,'test-tone.mp3'),join(process.env.TEMP||tmpdir(),'lamejs-mp3-11184','test-tone.mp3'),'uploads/creator-audio/f56af9979df9a80e7d677b9765f5c8f5.mp3','uploads/creator-audio/fc002619194f1f622be2774adc4da400.mp3'];
+  const fixturePath=fixtureCandidates.map(p=>resolve(p)).find(p=>{try{const b=readFileSync(p);return b.length>=32000 && (b.subarray(0,3).toString()==='ID3' || (b[0]===0xff && (b[1]&0xe0)===0xe0))}catch{return false}});
   assert.ok(fixturePath,'valid MP3 fixture not found');
   const mp3=readFileSync(fixturePath);
   const form=new FormData(); form.append('audio',new Blob([mp3],{type:'audio/mpeg'}),'browser-track.mp3');
@@ -289,6 +289,9 @@ try {
   const audioSrc=await visitor.$eval('.mp3-public-audio',a=>a.currentSrc||a.src);
   assert.ok(audioSrc.includes('/uploads/creator-audio/')&&audioSrc.endsWith('.mp3'),`unexpected public track source: ${audioSrc}`);
   await visitor.click('[data-mp3-role="playBtn"]');
+  await wait(1200);
+  const playPromiseOutcome=await visitor.evaluate(async()=>{const a=document.querySelector('.mp3-public-audio');try{await a.play();return{ok:true,paused:a.paused,ended:a.ended,currentTime:a.currentTime,duration:a.duration}}catch(e){return{ok:false,error:e?.name+': '+e?.message,paused:a.paused,currentTime:a.currentTime,duration:a.duration}}});
+  assert.equal(playPromiseOutcome.ok,true,`public audio play promise rejected: ${playPromiseOutcome.error||''}`);
   await wait(1200);
   const playState=await visitor.$eval('.mp3-public-audio',a=>({paused:a.paused,ended:a.ended,error:a.error?{code:a.error.code,message:a.error.message}:null,readyState:a.readyState,networkState:a.networkState,currentTime:a.currentTime,duration:a.duration}));
   assert.equal(playState.error,null,`public audio playback error: ${JSON.stringify(playState.error)}`);

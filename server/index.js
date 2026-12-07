@@ -178,8 +178,8 @@ const UPLOAD_DIRS = {
   '/uploads/creator': config.upload.creatorDir,
   '/uploads/creator-effects': config.upload.creatorEffectDir,
   '/uploads/creator-audio': config.upload.creatorAudioDir,
-  '/uploads/gallery': config.upload.profileDir.replace('profile', 'gallery'), // fallback
-  '/uploads/gallery/thumbnails': config.upload.profileDir.replace('profile', 'gallery/thumbnails'), // fallback
+  '/uploads/gallery': config.upload.galleryDir,
+  '/uploads/gallery/thumbnails': config.upload.galleryThumbnailDir
 };
 
 /**

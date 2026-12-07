@@ -229,7 +229,7 @@ function normalizeConfig(input) {
     visible: img ? img.visible !== false : false,
     url: img?.props?.src || (typeof raw.artwork?.url === 'string' ? raw.artwork.url : ''),
     shape: img?.props?.shape || 'rounded',
-    size: img ? Math.max(img.width, img.height) : 56,
+    size: img ? clamp(Math.max(img.width, img.height), 24, 120) : 56,
     radius: img?.props?.borderRadius ?? 12,
   };
   return config;
@@ -276,7 +276,7 @@ function syncLegacyArtworkFromElements() {
     visible: img ? img.visible !== false : false,
     url: img?.props?.src || '',
     shape: img?.props?.shape || 'rounded',
-    size: img ? Math.max(img.width, img.height) : 56,
+    size: img ? clamp(Math.max(img.width, img.height), 24, 120) : 56,
     radius: img?.props?.borderRadius ?? 12,
   };
 }
@@ -409,7 +409,7 @@ function renderElementContent(el) {
 }
 
 function renderElementOnCanvas(el, selected) {
-  const hidden = !el.visible ? 'opacity:0.35;' : '';
+  const hidden = !el.visible ? 'display:none;' : '';
   const selClass = selected ? ' mp3d-el-selected' : '';
   const lockClass = el.locked ? ' mp3d-el-locked' : '';
   const style = `left:${el.x}px;top:${el.y}px;width:${el.width}px;height:${el.height}px;z-index:${el.zIndex};${hidden}`;
@@ -668,9 +668,17 @@ function bindInspector(el) {
     });
   };
   const bindInput = (id, key, transform = (v) => v) => bindProp(id, key, transform, 'input');
+  const bindTextInputLive = (id, key, transform = (v) => v) => {
+    const n = document.getElementById(id); if (!n) return;
+    n.addEventListener('input', () => {
+      el.props[key] = transform(n.value);
+      renderCanvas();
+      renderLayers();
+    });
+  };
 
   if (el.type === 'title' || el.type === 'subtitle') {
-    bindInput('mp3d-p-text', 'text', v => String(v).slice(0, 120));
+    bindTextInputLive('mp3d-p-text', 'text', v => String(v).slice(0, 120));
     bindProp('mp3d-p-fontSize', 'fontSize', v => clamp(round(v), 8, 72));
     bindProp('mp3d-p-fontWeight', 'fontWeight');
     bindInput('mp3d-p-color', 'color', v => String(v).slice(0, 60));

@@ -70,6 +70,8 @@ const server = spawn(process.execPath, ['server/index.js'], {
 let stderr = '';
 server.stdout.on('data', () => {});
 server.stderr.on('data', d => { stderr += d.toString(); });
+let logicalPassed = false;
+let cleanupFailed = false;
 
 try {
   await waitFor(`${BASE}/api/health`, 30000);
@@ -129,6 +131,7 @@ try {
   assert.equal(pubd2.profile_mp3_title, null);
 
   console.log('PROFILE MP3 PUBLIC: PASS');
+  logicalPassed = true;
 } catch (err) {
   console.error('PROFILE MP3 PUBLIC: FAIL');
   console.error(err && (err.stack || err.message || String(err)));
@@ -151,7 +154,28 @@ try {
   server.stdout?.destroy();
   server.stderr?.destroy();
   try { rmSync(TMP, { recursive: true, force: true }); } catch (cleanupErr) {
+    cleanupFailed = true;
     console.error('PROFILE MP3 TEMP CLEANUP: FAIL');
     console.error(cleanupErr?.stack || String(cleanupErr));
+  }
+
+  const cleanWindowsShutdown = process.platform === 'win32' && exit.code === null && exit.signal === 'SIGINT';
+  const cleanUnixShutdown = process.platform !== 'win32' && (exit.code === 0 || (exit.code === null && exit.signal === 'SIGINT'));
+  const cleanExit = cleanWindowsShutdown || cleanUnixShutdown;
+  if (!cleanExit) {
+    cleanupFailed = true;
+    console.error(`PROFILE MP3 SERVER SHUTDOWN: FAIL code=${exit.code === null ? 'null' : exit.code} signal=${exit.signal === null ? 'null' : exit.signal}`);
+  } else {
+    console.log(`PROFILE MP3 SERVER SHUTDOWN: PASS code=${exit.code === null ? 'null' : exit.code} signal=${exit.signal === null ? 'null' : exit.signal}`);
+  }
+
+  if (logicalPassed && !cleanupFailed && cleanExit) {
+    console.log('PROFILE MP3 TEST: PASS');
+  } else if (logicalPassed) {
+    console.error('PROFILE MP3 TEST: FAIL: cleanup or process termination failed');
+    process.exitCode = 2;
+  } else {
+    console.error('PROFILE MP3 TEST: FAIL');
+    process.exitCode = 1;
   }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -42,12 +42,17 @@ async function waitFor(url, timeout=30000) {
 }
 
 let browser;
+let logicalPassed=false;
+let cleanupFailed=false;
 try {
   await waitFor(`${BASE}/api/health`);
   const loginApi=await fetch(`${BASE}/api/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:'browseradmin',password:'admin'})});
   const loginData=await loginApi.json(); assert.equal(loginApi.ok,true,JSON.stringify(loginData));
   const token=loginData.access_token;
-  const mp3=Buffer.from([0x49,0x44,0x33,0x04,0,0,0,0,0,0]);
+  const fixtureCandidates=['uploads/creator-audio/f56af9979df9a80e7d677b9765f5c8f5.mp3','uploads/creator-audio/fc002619194f1f622be2774adc4da400.mp3'];
+  const fixturePath=fixtureCandidates.map(p=>resolve(p)).find(p=>{try{return readFileSync(p).length>1000000}catch{return false}});
+  assert.ok(fixturePath,'valid MP3 fixture not found');
+  const mp3=readFileSync(fixturePath);
   const form=new FormData(); form.append('audio',new Blob([mp3],{type:'audio/mpeg'}),'browser-track.mp3');
   const up=await fetch(`${BASE}/api/profile/mp3`,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:form});
   assert.equal(up.status,201,'track setup failed: '+await up.text());
@@ -65,6 +70,8 @@ try {
   const baselineSave=await fetch(`${BASE}/api/profile/mp3/player-design`,{method:'PUT',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({config:baseline,publish:true})});
   assert.equal(baselineSave.status,200,'baseline publish failed: '+await baselineSave.text());
   const baselinePublic=await (await fetch(`${BASE}/api/profile/browseradmin`)).json();
+  assert.equal(baselinePublic.profile_mp3_player_design?.template,'modern-minimal','baseline published template missing');
+  assert.equal(baselinePublic.profile_mp3_player_design?.elements?.[0]?.props?.text,'Baseline track','baseline published element missing');
 
   browser=await puppeteer.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
   const page=await browser.newPage({}); await page.setViewport({width:1440,height:900});
@@ -84,36 +91,106 @@ try {
 
   await page.select('#mp3d-add-type','subtitle'); await page.click('#mp3d-add-btn');
   await page.waitForSelector('.mp3d-el-subtitle');
+  const subtitleRect=await page.$eval('.mp3d-el-subtitle',el=>{const r=el.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height}});
+  await page.mouse.move(subtitleRect.x+subtitleRect.width/2,subtitleRect.y+subtitleRect.height/2);
+  await page.mouse.down(); await page.mouse.move(subtitleRect.x+subtitleRect.width/2+32,subtitleRect.y+subtitleRect.height/2+18,{steps:8}); await page.mouse.up(); await wait(150);
+  const draggedRect=await page.$eval('.mp3d-el-subtitle',el=>{const r=el.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height}});
+  assert.ok(draggedRect.x>subtitleRect.x+20,'subtitle drag did not change x coordinate');
+  assert.ok(draggedRect.y>subtitleRect.y+10,'subtitle drag did not change y coordinate');
   await page.click('.mp3d-el-subtitle');
-  await page.waitForSelector('#mp3d-p-text'); await page.click('#mp3d-p-text',{clickCount:3}); await page.type('#mp3d-p-text','Browser Subtitle');
-  await page.click('#mp3d-p-fontWeight'); await page.select('#mp3d-p-fontWeight','700');
+  await page.waitForSelector('#mp3d-p-text');
+  await page.click('#mp3d-p-text');
+  for (let i=0;i<30;i++) await page.keyboard.press('Backspace');
+  await wait(100);
+  await page.type('#mp3d-p-text','Browser Subtitle');
+  await wait(200);
+  await page.select('#mp3d-p-fontWeight','700');
+  const subtitleCanvasText=await page.$eval('.mp3d-el-subtitle .mp3d-text',el=>el.textContent.trim());
+  assert.ok(subtitleCanvasText.includes('Browser Subtitle'),`inspector text did not update canvas: ${subtitleCanvasText}`);
+
+  const subtitleResizeBefore=await page.$eval('.mp3d-el-subtitle',el=>{const r=el.getBoundingClientRect();return{width:r.width,height:r.height}});
+  const subtitleHandle=await page.$('.mp3d-el-subtitle .mp3d-handle-se');
+  assert.ok(subtitleHandle,'subtitle resize handle missing');
+  const subtitleHandleRect=await subtitleHandle.boundingBox();
+  await page.mouse.move(subtitleHandleRect.x+subtitleHandleRect.width/2,subtitleHandleRect.y+subtitleHandleRect.height/2);
+  await page.mouse.down(); await page.mouse.move(subtitleHandleRect.x+30,subtitleHandleRect.y+20,{steps:8}); await page.mouse.up(); await wait(150);
+  const subtitleResizeAfter=await page.$eval('.mp3d-el-subtitle',el=>{const r=el.getBoundingClientRect();return{width:r.width,height:r.height}});
+  assert.ok(subtitleResizeAfter.width>subtitleResizeBefore.width+10,'subtitle resize did not increase width');
+
+  await page.click('.mp3d-el-subtitle');
+  await wait(100);
 
   await page.select('#mp3d-add-type','image'); await page.click('#mp3d-add-btn');
   await page.waitForSelector('.mp3d-el-image'); await page.click('.mp3d-el-image');
   await page.waitForSelector('#mp3d-p-fit'); await page.select('#mp3d-p-fit','cover'); await page.select('#mp3d-p-shape','circle');
-  await page.click('#mp3d-p-borderRadius'); await page.type('#mp3d-p-borderRadius','12');
+  await page.click('.mp3d-el-image');
+  await wait(100);
+  const artworkHandle=await page.$('.mp3d-el-image .mp3d-handle-se');
+  assert.ok(artworkHandle,'artwork resize handle missing');
+  const artworkHandleRect=await artworkHandle.boundingBox();
+  assert.ok(artworkHandleRect,'artwork resize handle has no rendered box');
+  const handleStartX=artworkHandleRect.x+1;
+  const handleStartY=artworkHandleRect.y+1;
+  const handleHit=await page.evaluate(({x,y})=>{const e=document.elementFromPoint(x,y);return{tag:e?.tagName,className:e?.className,dataHandle:e?.getAttribute?.('data-handle')}},{x:handleStartX,y:handleStartY});
+  assert.equal(handleHit.dataHandle,'se','artwork southeast resize handle was not the pointer hit target');
+  await page.mouse.move(handleStartX,handleStartY);
+  await page.mouse.down();
+  await page.mouse.move(handleStartX+80,handleStartY+80,{steps:12}); await page.mouse.up(); await wait(150);
+  const artworkResized=await page.$eval('.mp3d-el-image',el=>{const r=el.getBoundingClientRect();return{width:r.width,height:r.height}});
+  assert.ok((artworkResized.width>artworkMoved.width+8)||(artworkResized.height>artworkMoved.height+8),'artwork resize did not change dimensions');
 
-  await page.click('.mp3d-el-subtitle');
+  const layerIndex=await page.$$eval('.mp3d-layer-select',(buttons)=>buttons.findIndex(b=>b.textContent.includes('Subtitle')));
+  assert.ok(layerIndex>=0,'subtitle layer missing');
+  const layerButtons=await page.$$('.mp3d-layer-select');
+  await layerButtons[layerIndex].click();
   await wait(100);
-  await page.evaluate(() => {
-    const node = [...document.querySelectorAll('.mp3d-layer-item')].find(li => li.textContent.includes('Subtitle'));
-    node?.querySelector('[data-action="select"]')?.click();
-  });
-  await wait(100);
+
+  await page.click('#mp3d-fwd-btn');
+  const zAfterForward=await page.$eval('.mp3d-el-subtitle',el=>Number(getComputedStyle(el).zIndex));
+  await page.click('#mp3d-back-btn');
+  const zAfterBackward=await page.$eval('.mp3d-el-subtitle',el=>Number(getComputedStyle(el).zIndex));
+  assert.notEqual(zAfterForward,zAfterBackward,'layer ordering did not change actual z-index');
+
+  await page.click('#mp3d-vis-btn');
+  assert.equal(await page.$eval('.mp3d-el-subtitle',el=>getComputedStyle(el).display),'none','hide did not remove element from canvas visibility');
+  await page.click('#mp3d-vis-btn');
+  assert.equal(await page.$eval('.mp3d-el-subtitle',el=>getComputedStyle(el).display),'block','show did not restore element visibility');
+
   await page.click('#mp3d-dup-btn'); await wait(150);
   assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),2,'subtitle duplicate failed');
   await page.click('#mp3d-vis-btn'); await page.click('#mp3d-vis-btn');
   await page.click('#mp3d-del-btn'); assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),1,'subtitle delete failed');
 
+  await page.click('#mp3d-undo');
+  assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),2,'undo did not restore duplicated subtitle state');
+  await page.click('#mp3d-redo');
+  assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),1,'redo did not reapply subtitle delete');
+
   await page.click('#mp3d-back-btn'); await page.click('#mp3d-fwd-btn');
   await page.click('#mp3d-undo'); await page.click('#mp3d-redo');
 
-  await page.click('#mp3d-save-draft'); await page.waitForFunction(()=>document.querySelector('#mp3d-status')?.textContent.includes('saved'),{timeout:15000});
+  const saveResponsePromise=page.waitForResponse(r=>r.url().includes('/api/profile/mp3/player-design')&&r.request().method()==='PUT',{timeout:15000});
+  await page.click('#mp3d-save-draft');
+  const saveResponse=await saveResponsePromise;
+  assert.equal(saveResponse.status(),200,'save draft PUT failed: '+await saveResponse.text());
+  const afterDraftPublic=await (await fetch(`${BASE}/api/profile/browseradmin`)).json();
+  assert.deepEqual(afterDraftPublic.profile_mp3_player_design,baselinePublic.profile_mp3_player_design,'saving a draft changed the published public configuration');
+
   await page.reload({waitUntil:'domcontentloaded'}); await page.waitForSelector('#mp3d-player',{timeout:15000});
   assert.equal(await page.$$eval('.mp3d-el-subtitle',n=>n.length),1,'draft subtitle did not restore');
   assert.equal(await page.$$eval('.mp3d-el-image',n=>n.length),1,'draft artwork did not restore');
 
-  await page.click('#mp3d-publish'); await page.waitForFunction(()=>document.querySelector('#mp3d-status')?.textContent.includes('Published'),{timeout:15000});
+  const publishResponsePromise=page.waitForResponse(r=>r.url().includes('/api/profile/mp3/player-design')&&r.request().method()==='PUT',{timeout:15000});
+  await page.click('#mp3d-publish');
+  const publishResponse=await publishResponsePromise;
+  assert.equal(publishResponse.status(),200,'publish PUT failed: '+await publishResponse.text());
+
+  await page.waitForFunction(()=>document.querySelector('#mp3d-status')?.textContent.includes('Published'),{timeout:15000});
+  const afterPublishPublic=await (await fetch(`${BASE}/api/profile/browseradmin`)).json();
+  const publishedElements=afterPublishPublic.profile_mp3_player_design?.elements||[];
+  assert.equal(publishedElements.some(el=>el.type==='subtitle'&&el.props?.text==='Browser Subtitle'),true,'published profile did not contain the modified draft');
+  assert.equal(publishedElements.some(el=>el.type==='image'),true,'published profile did not contain independently resized artwork');
+  assert.notDeepEqual(afterPublishPublic.profile_mp3_player_design,baselinePublic.profile_mp3_player_design,'publishing the modified draft did not update the public configuration');
   await page.screenshot({path:resolve(TMP,'mp3-designer-published.png'),fullPage:true});
 
   const visitorContext=await browser.createBrowserContext();
@@ -131,12 +208,32 @@ try {
   await visitor.waitForSelector('.mp3-public-player',{timeout:15000});
   assert.equal(await visitor.$$eval('.mp3-pub-el',n=>n.length)>0,true,'published public elements missing');
   assert.equal(await visitor.$eval('[data-mp3-role="playBtn"]',b=>getComputedStyle(b).cursor),'pointer','play control unavailable');
-  await visitor.click('[data-mp3-role="playBtn"]'); await visitor.screenshot({path:resolve(TMP,'mp3-public-published.png'),fullPage:true});
+  const publicAudio=await visitor.$('.mp3-public-audio');
+  assert.ok(publicAudio,'public MP3 audio element missing');
+  await visitor.waitForFunction(()=>{const a=document.querySelector('.mp3-public-audio');return a&&a.readyState>=2&&!Number.isNaN(a.duration)&&a.duration>0},{timeout:20000});
+  const audioSrc=await visitor.$eval('.mp3-public-audio',a=>a.currentSrc||a.src);
+  assert.ok(audioSrc.includes('/uploads/creator-audio/')&&audioSrc.endsWith('.mp3'),`unexpected public track source: ${audioSrc}`);
+  await visitor.click('[data-mp3-role="playBtn"]');
+  await visitor.waitForFunction(()=>{const a=document.querySelector('.mp3-public-audio');return a&&!a.paused&&!a.ended},{timeout:10000});
+  await wait(1200);
+  const playingState=await visitor.$eval('.mp3-public-audio',a=>({paused:a.paused,ended:a.ended,currentTime:a.currentTime,duration:a.duration}));
+  assert.equal(playingState.paused,false,'public audio did not enter playing state');
+  assert.equal(playingState.ended,false,'public audio unexpectedly ended');
+  assert.ok(playingState.currentTime>0,`public playback did not advance: ${playingState.currentTime}`);
+  await visitor.click('[data-mp3-role="playBtn"]');
+  await visitor.waitForFunction(()=>document.querySelector('.mp3-public-audio')?.paused===true,{timeout:10000});
+  const pausedState=await visitor.$eval('.mp3-public-audio',a=>({paused:a.paused,currentTime:a.currentTime}));
+  assert.equal(pausedState.paused,true,'public audio did not pause');
+  assert.ok(pausedState.currentTime>0,'public progress did not update while playing');
+  const progressWidth=await visitor.$eval('[data-mp3-role="progressFill"]',el=>parseFloat(getComputedStyle(el).width));
+  assert.ok(progressWidth>0,'public progress fill did not update');
+  await visitor.screenshot({path:resolve(TMP,'mp3-public-published.png'),fullPage:true});
 
   assert.deepEqual(browserErrors,[],`browser console/page errors: ${browserErrors.join(' | ')}`);
   assert.deepEqual(visitorErrors,[],`visitor console/page errors: ${visitorErrors.join(' | ')}`);
   console.log(`BROWSER SCREENSHOTS: ${join(TMP,'mp3-designer-published.png')} | ${join(TMP,'mp3-public-published.png')}`);
   console.log(`BROWSER FAILED REQUESTS: ${failedRequests.length}`);
+  logicalPassed=true;
   console.log('MP3 BROWSER INTERACTION: PASS');
 } catch(err) {
   console.error('MP3 BROWSER INTERACTION: FAIL'); console.error(err?.stack||String(err)); if(stderr)console.error(stderr.slice(-2000)); process.exitCode=1;
@@ -145,6 +242,14 @@ try {
   if(!serverExited){ try{server.kill('SIGINT')}catch{} }
   const exit=await new Promise(resolveExit=>{if(server.exitCode!==null||server.signalCode!==null)return resolveExit({code:server.exitCode,signal:server.signalCode});server.once('exit',(code,signal)=>resolveExit({code,signal}))});
   console.log(`BROWSER SERVER EXIT: code=${exit.code===null?'null':exit.code} signal=${exit.signal===null?'null':exit.signal}`);
+  const cleanWindowsShutdown=process.platform==='win32'&&exit.code===null&&exit.signal==='SIGINT';
+  const cleanUnixShutdown=process.platform!=='win32'&&(exit.code===0||(exit.code===null&&exit.signal==='SIGINT'));
+  const cleanExit=cleanWindowsShutdown||cleanUnixShutdown;
+  if(!cleanExit){cleanupFailed=true;console.error('BROWSER SERVER SHUTDOWN: FAIL');}
+  else console.log('BROWSER SERVER SHUTDOWN: PASS');
   server.stdout?.destroy();server.stderr?.destroy();
-  try{rmSync(TMP,{recursive:true,force:true})}catch(e){console.error('BROWSER TEMP CLEANUP: FAIL',e?.stack||String(e))}
+  try{rmSync(TMP,{recursive:true,force:true})}catch(e){cleanupFailed=true;console.error('BROWSER TEMP CLEANUP: FAIL',e?.stack||String(e))}
+  if(logicalPassed&&!cleanupFailed&&cleanExit){console.log('MP3 BROWSER TEST: PASS');}
+  else if(logicalPassed){console.error('MP3 BROWSER TEST: FAIL: cleanup or process termination failed');process.exitCode=2;}
+  else process.exitCode=1;
 }
